@@ -312,22 +312,15 @@
 </div>
 
 <script>
-// =============================================================
-//  TB-303 Acid Bass Synthesizer — Web Audio API Implementation
-//  Based on the DittyToy source (Moog ladder + accent + slide)
-// =============================================================
-
 const BPM      = 135;
-const BEAT     = 60 / BPM;          // seconds per beat
-const LOOKAHEAD = 0.15;             // seconds to look ahead
-const TICK_MS   = 28;               // scheduler interval (ms)
+const BEAT     = 60 / BPM;
+const LOOKAHEAD = 0.15;
+const TICK_MS   = 28;
 
-// ── MIDI helpers ─────────────────────────────────────────────
 const NOTE_NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
 const midiToHz   = m => 440 * Math.pow(2, (m - 69) / 12);
 const midiToName = m => NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1);
 
-// ── Sequence ─────────────────────────────────────────────────
 const A2=45, A3=57, Gs2=44, E2=40, Fs2=42, G2=43, Bb2=46;
 const seq = [
   { n:A2,  acc:1, sld:0, len:0.25  },
@@ -348,10 +341,6 @@ const seq = [
   { n:E2,  acc:0, sld:0, len:0.25  },
 ];
 
-// Drum pattern — times are in beats (loop = 4 beats)
-// Converted from original sleep-based loop:
-//   kick@0, hihat@1, hihat@1.5, kick@2, kick@2.5,
-//   hihat@3, hihat@3.5, hihat@3.75
 const drumPat = [
   { t:'kick',  amp:1.0,  time:0.0   },
   { t:'hihat', amp:1.0,  time:1.0   },
@@ -363,13 +352,10 @@ const drumPat = [
   { t:'hihat', amp:0.1,  time:3.75  },
 ];
 
-// ── Live parameters ───────────────────────────────────────────
 const P = { cutoff:.40, reso:.60, envmod:.50, decay:.30, accent:.70, distort:.40 };
 
-// ── Audio nodes ───────────────────────────────────────────────
 let ctx, masterGain, bassFilter, distNode, analyser, noiseBuffer;
 
-// Map normalised cutoff [0,1] → Hz (30 Hz – 8 kHz, exponential)
 const moogFreq = n => 30 * Math.pow(8000 / 30, Math.max(0, Math.min(1, n)));
 
 function makeDistCurve(drive) {
@@ -394,29 +380,21 @@ function makeNoiseBuffer() {
 
 function initAudio() {
   ctx = new AudioContext();
-
   masterGain = ctx.createGain();
   masterGain.gain.value = 0.80;
-
   analyser = ctx.createAnalyser();
   analyser.fftSize = 256;
-
   distNode = ctx.createWaveShaper();
   distNode.oversample = '4x';
   distNode.curve = makeDistCurve(P.distort);
-
-  // Global resonant lowpass (applied to bass voices after mixing)
   bassFilter = ctx.createBiquadFilter();
   bassFilter.type = 'lowpass';
   bassFilter.frequency.value = moogFreq(P.cutoff);
   bassFilter.Q.value = 1 + P.reso * 22;
-
-  // Signal chain: bass voices → bassFilter → distNode → masterGain → analyser → out
   bassFilter.connect(distNode);
   distNode.connect(masterGain);
   masterGain.connect(analyser);
   analyser.connect(ctx.destination);
-
   noiseBuffer = makeNoiseBuffer();
 }
 
@@ -430,10 +408,6 @@ function refreshDist() {
   distNode.curve = makeDistCurve(P.distort);
 }
 
-// ── Note synthesiser ──────────────────────────────────────────
-// Implements: sawtooth osc + per-voice lowpass with filter
-// envelope + accent amplitude boost + portamento (slide)
-
 function scheduleNote(time, s, prevMidi, prevSld) {
   const hz     = midiToHz(s.n);
   const prevHz = prevMidi ? midiToHz(prevMidi) : hz;
@@ -441,7 +415,6 @@ function scheduleNote(time, s, prevMidi, prevSld) {
   const accent = s.acc ? P.accent : 0;
   const dur    = s.len * BEAT;
 
-  // ── Sawtooth oscillator ──
   const osc = ctx.createOscillator();
   osc.type = 'sawtooth';
   if (slide) {
@@ -451,8 +424,6 @@ function scheduleNote(time, s, prevMidi, prevSld) {
     osc.frequency.setValueAtTime(hz, time);
   }
 
-  // ── Per-voice filter envelope ──
-  // Cutoff sweeps from (baseCut + envmod peak) down to baseCut
   const filt = ctx.createBiquadFilter();
   filt.type  = 'lowpass';
   filt.Q.value = 1 + P.reso * 18;
@@ -467,12 +438,10 @@ function scheduleNote(time, s, prevMidi, prevSld) {
     time + decaySec
   );
 
-  // ── Amplitude envelope ──
   const env  = ctx.createGain();
   const peak = 1.2 * (1 + accent * 0.5);
 
   if (slide) {
-    // Legato: no attack transient
     env.gain.setValueAtTime(peak, time);
   } else {
     env.gain.setValueAtTime(0, time);
@@ -481,51 +450,40 @@ function scheduleNote(time, s, prevMidi, prevSld) {
 
   const endT = time + dur;
   if (!s.sld) {
-    // Release: note shuts at its end
     env.gain.setValueAtTime(peak * 0.55, endT - 0.04);
     env.gain.linearRampToValueAtTime(0, endT);
   }
-  // If sld=1, hold so the next note can slide in
 
   osc.connect(filt);
   filt.connect(env);
   env.connect(bassFilter);
-
   osc.start(time);
   osc.stop(endT + 0.025);
 }
 
-// ── Kick drum ─────────────────────────────────────────────────
 function scheduleKick(time, amp) {
   const osc = ctx.createOscillator();
   osc.type = 'sine';
   osc.frequency.setValueAtTime(180, time);
   osc.frequency.exponentialRampToValueAtTime(35, time + 0.12);
-
   const env = ctx.createGain();
   env.gain.setValueAtTime(2.0 * amp, time + 0.003);
   env.gain.exponentialRampToValueAtTime(0.001, time + 0.30);
-
-  // Kick bypasses bassFilter/distortion (goes direct to masterGain)
   osc.connect(env);
   env.connect(masterGain);
   osc.start(time);
   osc.stop(time + 0.33);
 }
 
-// ── Hi-hat ────────────────────────────────────────────────────
 function scheduleHihat(time, amp) {
   const src = ctx.createBufferSource();
   src.buffer = noiseBuffer;
-
   const hpf = ctx.createBiquadFilter();
   hpf.type = 'highpass';
   hpf.frequency.value = 7500;
-
   const env = ctx.createGain();
   env.gain.setValueAtTime(0.35 * amp, time + 0.001);
   env.gain.exponentialRampToValueAtTime(0.001, time + 0.055);
-
   src.connect(hpf);
   hpf.connect(env);
   env.connect(masterGain);
@@ -533,23 +491,18 @@ function scheduleHihat(time, amp) {
   src.stop(time + 0.07);
 }
 
-// ── Scheduler ─────────────────────────────────────────────────
 let isPlaying  = false;
 let schedTimer = null;
-
 let seqIdx = 0, nextNoteTime = 0;
 let prevMidi = null, prevSld = false;
 let drumIdx = 0, drumLoopBase = 0;
-
-// For step display synchronisation
-let stepLog = [];         // [{audioTime, idx}]
+let stepLog = [];
 let activeStep = -1;
 
 function scheduler() {
   const now   = ctx.currentTime;
   const ahead = now + LOOKAHEAD;
 
-  // ── Bass notes ──
   while (nextNoteTime < ahead) {
     const s = seq[seqIdx];
     scheduleNote(nextNoteTime, s, prevMidi, prevSld);
@@ -560,15 +513,12 @@ function scheduler() {
     seqIdx        = (seqIdx + 1) % seq.length;
   }
 
-  // ── Drum pattern ──
   while (true) {
     const ev    = drumPat[drumIdx];
     const evT   = drumLoopBase + ev.time * BEAT;
     if (evT >= ahead) break;
-
     if (ev.t === 'kick')  scheduleKick(evT, ev.amp);
     else                  scheduleHihat(evT, ev.amp);
-
     if (++drumIdx >= drumPat.length) {
       drumIdx      = 0;
       drumLoopBase += 4 * BEAT;
@@ -576,32 +526,23 @@ function scheduler() {
   }
 }
 
-// ── Animation loop (VU + step highlight) ─────────────────────
 function animate() {
   if (!isPlaying) return;
   requestAnimationFrame(animate);
-
-  // VU meter
   const buf = new Uint8Array(analyser.frequencyBinCount);
   analyser.getByteTimeDomainData(buf);
   let peak = 0;
   for (const v of buf) peak = Math.max(peak, Math.abs(v - 128) / 128);
   document.getElementById('vu-fill').style.width = Math.min(peak * 220, 100) + '%';
-
-  // Step highlight
   const now = ctx.currentTime;
-  // Prune obsolete entries
   stepLog = stepLog.filter(e => e.audioTime > now - BEAT);
-
   let cur = activeStep;
   for (const e of stepLog) {
     if (e.audioTime <= now) cur = e.idx;
   }
-
   if (cur !== activeStep) {
     const steps = document.querySelectorAll('.step');
     steps.forEach((el, i) => el.classList.toggle('active', i === cur));
-    // Flash LED
     const led = document.getElementById('led');
     led.classList.add('on');
     setTimeout(() => led.classList.remove('on'), 70);
@@ -609,22 +550,16 @@ function animate() {
   }
 }
 
-// ── Start / Stop ──────────────────────────────────────────────
 function startPlayback() {
   if (!ctx) initAudio();
   if (ctx.state === 'suspended') ctx.resume();
-
-  seqIdx        = 0;
-  prevMidi      = null;
-  prevSld       = false;
-  stepLog       = [];
-  activeStep    = -1;
-  nextNoteTime  = ctx.currentTime + 0.06;
-  drumLoopBase  = ctx.currentTime + 0.06;
-  drumIdx       = 0;
-
+  seqIdx = 0; prevMidi = null; prevSld = false;
+  stepLog = []; activeStep = -1;
+  nextNoteTime = ctx.currentTime + 0.06;
+  drumLoopBase = ctx.currentTime + 0.06;
+  drumIdx = 0;
   isPlaying  = true;
-  scheduler();   // fill buffer immediately
+  scheduler();
   schedTimer = setInterval(scheduler, TICK_MS);
   requestAnimationFrame(animate);
 }
@@ -632,14 +567,12 @@ function startPlayback() {
 function stopPlayback() {
   clearInterval(schedTimer);
   isPlaying = false;
-  stepLog   = [];
-  activeStep = -1;
+  stepLog = []; activeStep = -1;
   document.querySelectorAll('.step').forEach(el => el.classList.remove('active'));
   document.getElementById('vu-fill').style.width = '0%';
   document.getElementById('led').classList.remove('on');
 }
 
-// ── UI wiring ─────────────────────────────────────────────────
 document.getElementById('play-btn').addEventListener('click', () => {
   const btn = document.getElementById('play-btn');
   if (!isPlaying) {
@@ -653,11 +586,9 @@ document.getElementById('play-btn').addEventListener('click', () => {
   }
 });
 
-// Slider factory
 function wireSlider(id, key, pmin, pmax) {
   const sl  = document.getElementById('sl-' + id);
   const vEl = document.getElementById('v-'  + id);
-  // Set thumb to match initial P value
   sl.value = Math.round(((P[key] - pmin) / (pmax - pmin)) * 100);
   sl.addEventListener('input', () => {
     const v = pmin + (sl.value / 100) * (pmax - pmin);
@@ -675,7 +606,6 @@ wireSlider('decay',   'decay',   0.01, 1.00);
 wireSlider('accent',  'accent',  0.00, 1.00);
 wireSlider('distort', 'distort', 0.00, 1.00);
 
-// ── Build sequence step display ───────────────────────────────
 const seqDisplay = document.getElementById('seq-display');
 seq.forEach(s => {
   const div   = document.createElement('div');
@@ -684,13 +614,11 @@ seq.forEach(s => {
     + (s.acc  ? ' acc'  : '')
     + (s.sld  ? ' sld'  : '')
     + (s.len < 0.2 ? ' half' : '');
-
   div.innerHTML =
     `<span class="note">${midiToName(s.n)}</span>` +
     `<span class="flags">${flags}</span>`;
-
   seqDisplay.appendChild(div);
 });
-</script>
+<\/script>
 </body>
 </html>
